@@ -1,0 +1,261 @@
+--
+-- Варіант 5: Система розкладу факультету
+-- Курс: Методи специфікації та верифікації програм
+-- Мова: RSL (RAISE Specification Language)
+--
+-- Система зберігає загальний розклад та аудиторії.
+-- Надає функції видачі розкладу для групи / викладача.
+-- Розклад валідується: жодних пар одночасно в одній аудиторії,
+-- у однієї групи чи у одного викладача.
+-- Задаються обмеження по навантаженню групи / викладача
+-- та функція перевірки їх дотримання.
+--
+
+scheme FACULTY_SCHEDULE =
+class
+  type
+    -- Базові ідентифікатори (сорти, абстрактні типи)
+    GroupId,
+    TeacherId,
+    AuditoriumId,
+    SubjectId,
+
+    -- День тижня (варіантний тип)
+    DayOfWeek == mon | tue | wed | thu | fri | sat,
+
+    -- Номер пари 1..6 (підтип Nat)
+    PairNumber = {| n : Nat :- n >= 1 /\ n <= 6 |},
+
+    -- Часовий слот (запис із селекторами day, pair)
+    TimeSlot ::
+      day  : DayOfWeek
+      pair : PairNumber,
+
+    -- Заняття (пара) у розкладі
+    Lesson ::
+      l_group      : GroupId
+      l_teacher    : TeacherId
+      l_auditorium : AuditoriumId
+      l_subject    : SubjectId
+      l_time       : TimeSlot,
+
+    -- Розклад -- множина занять
+    Schedule = Lesson-set,
+
+    -- Обмеження по тижневому навантаженню
+    Constraints ::
+      max_group_load   : Nat
+      max_teacher_load : Nat,
+
+    -- Стан факультету: множини сутностей + розклад + обмеження
+    Faculty ::
+      groups       : GroupId-set
+      teachers     : TeacherId-set
+      auditoriums  : AuditoriumId-set
+      subjects     : SubjectId-set
+      schedule     : Schedule
+      constraints  : Constraints
+
+  value
+    --------------------------------------------------------------
+    --  Конструктори та базові операції над розкладом
+    --------------------------------------------------------------
+
+    -- Порожній розклад
+    empty_schedule : Schedule = {},
+
+    -- Додати заняття до розкладу
+    add_lesson : Lesson >< Schedule -> Schedule
+    add_lesson(l, s) is s union {l},
+
+    -- Видалити заняття з розкладу
+    remove_lesson : Lesson >< Schedule -> Schedule
+    remove_lesson(l, s) is s \ {l},
+
+    --------------------------------------------------------------
+    --  Запити: розклад для групи / викладача / аудиторії
+    --------------------------------------------------------------
+
+    -- Розклад окремої групи
+    schedule_for_group : GroupId >< Schedule -> Lesson-set
+    schedule_for_group(g, s) is
+      { l | l : Lesson :- l isin s /\ l_group(l) = g },
+
+    -- Розклад окремого викладача
+    schedule_for_teacher : TeacherId >< Schedule -> Lesson-set
+    schedule_for_teacher(t, s) is
+      { l | l : Lesson :- l isin s /\ l_teacher(l) = t },
+
+    -- Розклад окремої аудиторії
+    schedule_for_auditorium : AuditoriumId >< Schedule -> Lesson-set
+    schedule_for_auditorium(a, s) is
+      { l | l : Lesson :- l isin s /\ l_auditorium(l) = a },
+
+    --------------------------------------------------------------
+    --  Валідація розкладу
+    --------------------------------------------------------------
+
+    -- Дві пари конфліктують, якщо вони різні, але в один час
+    -- і займають один ресурс (аудиторію / групу / викладача)
+
+    no_auditorium_conflict : Schedule -> Bool
+    no_auditorium_conflict(s) is
+      (all l1, l2 : Lesson :-
+         l1 isin s /\ l2 isin s /\ l1 ~= l2 =>
+         ~(l_auditorium(l1) = l_auditorium(l2) /\
+           l_time(l1)       = l_time(l2))),
+
+    no_group_conflict : Schedule -> Bool
+    no_group_conflict(s) is
+      (all l1, l2 : Lesson :-
+         l1 isin s /\ l2 isin s /\ l1 ~= l2 =>
+         ~(l_group(l1) = l_group(l2) /\
+           l_time(l1)  = l_time(l2))),
+
+    no_teacher_conflict : Schedule -> Bool
+    no_teacher_conflict(s) is
+      (all l1, l2 : Lesson :-
+         l1 isin s /\ l2 isin s /\ l1 ~= l2 =>
+         ~(l_teacher(l1) = l_teacher(l2) /\
+           l_time(l1)    = l_time(l2))),
+
+    -- Розклад валідний, якщо немає жодного з трьох видів конфліктів
+    is_valid : Schedule -> Bool
+    is_valid(s) is
+      no_auditorium_conflict(s) /\
+      no_group_conflict(s)      /\
+      no_teacher_conflict(s),
+
+    --------------------------------------------------------------
+    --  Обчислення навантаження
+    --------------------------------------------------------------
+
+    -- Кількість пар у групи за тиждень
+    group_load : GroupId >< Schedule -> Nat
+    group_load(g, s) is card schedule_for_group(g, s),
+
+    -- Кількість пар у викладача за тиждень
+    teacher_load : TeacherId >< Schedule -> Nat
+    teacher_load(t, s) is card schedule_for_teacher(t, s),
+
+    --------------------------------------------------------------
+    --  Перевірка обмежень на навантаження
+    --------------------------------------------------------------
+
+    -- Усі групи факультету мають навантаження <= max_group_load,
+    -- усі викладачі факультету -- <= max_teacher_load.
+    check_constraints : Faculty -> Bool
+    check_constraints(f) is
+      (all g : GroupId :-
+         g isin groups(f) =>
+         group_load(g, schedule(f)) <= max_group_load(constraints(f)))
+      /\
+      (all t : TeacherId :-
+         t isin teachers(f) =>
+         teacher_load(t, schedule(f)) <= max_teacher_load(constraints(f))),
+
+    --------------------------------------------------------------
+    --  Цілісність факультету як єдиного цілого
+    --------------------------------------------------------------
+
+    -- Усі заняття посилаються лише на наявні сутності факультету
+    refs_ok : Faculty -> Bool
+    refs_ok(f) is
+      (all l : Lesson :-
+         l isin schedule(f) =>
+           l_group(l)      isin groups(f)      /\
+           l_teacher(l)    isin teachers(f)    /\
+           l_auditorium(l) isin auditoriums(f) /\
+           l_subject(l)    isin subjects(f)),
+
+    -- Факультет коректний, якщо розклад валідний,
+    -- посилання цілісні та обмеження виконуються
+    is_well_formed : Faculty -> Bool
+    is_well_formed(f) is
+      is_valid(schedule(f)) /\
+      refs_ok(f)            /\
+      check_constraints(f),
+
+    --------------------------------------------------------------
+    --  Безпечне додавання заняття (часткова операція)
+    --------------------------------------------------------------
+
+    -- Додає заняття, лише якщо це збереже валідність розкладу
+    -- та посилання, та не порушить обмеження по навантаженню.
+    try_add_lesson : Lesson >< Faculty -~> Faculty
+    try_add_lesson(l, f) as f'
+      post
+        schedule(f')    = add_lesson(l, schedule(f))    /\
+        groups(f')      = groups(f)                     /\
+        teachers(f')    = teachers(f)                   /\
+        auditoriums(f') = auditoriums(f)                /\
+        subjects(f')    = subjects(f)                   /\
+        constraints(f') = constraints(f)
+      pre
+        l_group(l)      isin groups(f)      /\
+        l_teacher(l)    isin teachers(f)    /\
+        l_auditorium(l) isin auditoriums(f) /\
+        l_subject(l)    isin subjects(f)    /\
+        is_valid(add_lesson(l, schedule(f))) /\
+        group_load(l_group(l),   add_lesson(l, schedule(f)))
+            <= max_group_load(constraints(f)) /\
+        teacher_load(l_teacher(l), add_lesson(l, schedule(f)))
+            <= max_teacher_load(constraints(f))
+
+  axiom
+    --------------------------------------------------------------
+    --  Аксіоми коректності
+    --------------------------------------------------------------
+
+    -- Порожній розклад завжди валідний
+    [ empty_is_valid ]
+      is_valid(empty_schedule),
+
+    -- Додавання робить заняття елементом розкладу
+    [ add_membership ]
+      all l : Lesson, s : Schedule :-
+        l isin add_lesson(l, s),
+
+    -- Після видалення заняття немає в розкладі
+    [ remove_absence ]
+      all l : Lesson, s : Schedule :-
+        ~(l isin remove_lesson(l, s)),
+
+    -- Якщо факультет коректний, то після try_add_lesson він теж коректний
+    [ try_add_preserves_wf ]
+      all l : Lesson, f : Faculty :-
+        is_well_formed(f) /\ pre try_add_lesson(l, f) =>
+          is_well_formed(try_add_lesson(l, f)),
+
+    -- Розклад групи -- підмножина загального розкладу
+    [ group_view_subset ]
+      all g : GroupId, s : Schedule :-
+        schedule_for_group(g, s) <<= s,
+
+    -- Розклад викладача -- підмножина загального розкладу
+    [ teacher_view_subset ]
+      all t : TeacherId, s : Schedule :-
+        schedule_for_teacher(t, s) <<= s,
+
+    -- Якщо розклад валідний для всього факультету,
+    -- то для конкретної групи в ньому немає накладок у часі
+    [ valid_implies_group_unique_time ]
+      all g : GroupId, s : Schedule :-
+        is_valid(s) =>
+        (all l1, l2 : Lesson :-
+           l1 isin schedule_for_group(g, s) /\
+           l2 isin schedule_for_group(g, s) /\
+           l_time(l1) = l_time(l2) =>
+           l1 = l2),
+
+    -- Аналогічно для викладача
+    [ valid_implies_teacher_unique_time ]
+      all t : TeacherId, s : Schedule :-
+        is_valid(s) =>
+        (all l1, l2 : Lesson :-
+           l1 isin schedule_for_teacher(t, s) /\
+           l2 isin schedule_for_teacher(t, s) /\
+           l_time(l1) = l_time(l2) =>
+           l1 = l2)
+
+end
